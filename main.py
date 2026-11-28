@@ -6,10 +6,11 @@ from sqlalchemy.orm import Session
 from datetime import datetime
 import uvicorn
 import os
-
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
 # Importar componentes de la base de datos
 from database.database import engine, Base, get_db
-
+from fastapi.exceptions import RequestValidationError
 # Importar modelos para crear las tablas
 from models.user_models import Base as UserBase
 from models.inventory_models import Base as InventoryBase
@@ -42,13 +43,61 @@ app = FastAPI(
 )
 
 # ========== CORS ==========
-app.add_middleware(
+'''app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # En producción, especifica dominios exactos
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-)
+)'''
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request, exc):
+    print("\n>>> 422 DETAILS >>>")
+    for err in exc.errors():
+        print("   loc:", err.get("loc"))
+        print("   msg:", err.get("msg"))
+        print("   type:", err.get("type"))
+        print("   input:", repr(err.get("input")))
+        print("   ---")
+    return JSONResponse(status_code=422, content={"detail": exc.errors()})
+
+
+
+
+
+
+
+
+class FormDebugMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if request.method == "POST" and request.url.path.endswith("/products"):
+            content_type = request.headers.get("content-type", "")
+            print("\n========== DEBUG /products ==========")
+            print("Content-Type:", content_type)
+            print("Headers:", dict(request.headers))
+
+            if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+                # ⚠️ Importante: leer el form aquí consume el body.
+                # Starlette cachea el form, así que FastAPI podrá leerlo después.
+                form = await request.form()
+                for key, value in form.multi_items():
+                    if hasattr(value, "filename"):  # es un UploadFile
+                        print(f"  [FILE] {key}: filename={value.filename!r}, "
+                              f"content_type={value.content_type!r}, size=?")
+                    else:
+                        print(f"  [FIELD] {key}: {value!r} (tipo={type(value).__name__})")
+            else:
+                body = await request.body()
+                print("Body crudo:", body[:500])
+            print("=====================================\n")
+
+        response = await call_next(request)
+        return response
+
+
+app.add_middleware(FormDebugMiddleware)
+
 
 # ========== ARCHIVOS ESTÁTICOS ==========
 # Verificar que el directorio existe (solo para CSS, JS e imágenes)

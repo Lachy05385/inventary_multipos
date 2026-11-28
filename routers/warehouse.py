@@ -1,4 +1,4 @@
-from typing import List,Optional
+from typing import List,Optional,Union
 from fastapi import UploadFile,File,Form
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session,joinedload
@@ -13,10 +13,13 @@ from schemas.inventory_schemas import (
     TransferCreate, Transfer as TransferSchema, TransferWithDetails,Transfer, TransferResponse,
     POSStockWithProduct, 
 )
-
+from decimal import Decimal, InvalidOperation
+from fastapi import Request, UploadFile, HTTPException, Depends
+import os
+import aiofiles
 from models.inventory_models import Transfer, TransferItem, TransferStatus
 
-import aiofiles
+
 from routers.auth import get_current_user
 
 router = APIRouter(prefix="/warehouse", tags=["warehouse"])
@@ -53,50 +56,92 @@ def _cargar_transfer_completa(db: Session, transfer_id: int):
 
 @router.post("/products", response_model=ProductSchema)
 async def create_product(
-    # Datos del producto como form-data (para poder recibir archivo)
-    name: str = Form(...),
-    description: Optional[str] = Form(None),
-    sku: str = Form(...),
-    price: float = Form(...),
-    cost: Optional[float] = Form(None),
-    min_stock: int = Form(0),
-    category_id: Optional[int] = Form(None),
-    has_inventory: bool = Form(True),
-    image: UploadFile = File(None),   # archivo opcional
+    request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_warehouse_user)
+    current_user: User = Depends(get_warehouse_user),
 ):
-    # Verificar SKU
+    # ── 1. Leer TODO el form una sola vez ───────────────────────────
+    form = await request.form()
+
+    # ── 2. Helpers de parseo tolerante ──────────────────────────────
+    def get_str(key, required=False, default=None):
+        raw = form.get(key)
+        if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+            if required:
+                raise HTTPException(400, f"{key} es obligatorio")
+            return default
+        return raw
+
+    def get_decimal(key, required=False, default=None):
+        raw = form.get(key)
+        if raw in (None, "", "null"):
+            if required:
+                raise HTTPException(400, f"{key} es obligatorio")
+            return default
+        try:
+            return Decimal(str(raw))
+        except (InvalidOperation, ValueError):
+            raise HTTPException(400, f"{key} inválido: {raw!r}")
+
+    def get_int(key, required=False, default=None):
+        raw = form.get(key)
+        if raw in (None, "", "null"):
+            if required:
+                raise HTTPException(400, f"{key} es obligatorio")
+            return default
+        try:
+            return int(raw)
+        except (ValueError, TypeError):
+            raise HTTPException(400, f"{key} inválido: {raw!r}")
+
+    def get_bool(key, default=True):
+        raw = form.get(key)
+        if raw in (None, "", "null"):
+            return default
+        return str(raw).lower() in ("true", "1", "yes", "on")
+
+    # ── 3. Parsear campos ───────────────────────────────────────────
+    name = get_str("name", required=True)
+    description = get_str("description", default=None)
+    sku = get_str("sku", required=True)
+    price = get_decimal("price", required=True)
+    cost = get_decimal("cost", default=None)
+    min_stock = get_decimal("min_stock", default=Decimal("0"))
+    category_id = get_int("category_id", default=None)
+    has_inventory = get_bool("has_inventory", default=True)
+
+    # ── 4. Normalizar imagen ────────────────────────────────────────
+    raw_image = form.get("image")
+    image = raw_image if isinstance(raw_image, UploadFile) and raw_image.filename else None
+
+    # ── 5. Verificar SKU ────────────────────────────────────────────
     existing = db.query(Product).filter(Product.sku == sku).first()
     if existing:
         raise HTTPException(status_code=400, detail="SKU already exists")
 
-    # Guardar imagen si se envió
+    # ── 6. Guardar imagen (solo si hay archivo real) ────────────────
     image_url = None
     if image:
-        # Validar extensión (opcional)
         allowed = ["image/png", "image/jpeg", "image/jpg"]
         if image.content_type not in allowed:
-            raise HTTPException(status_code=400, detail="Invalid image format. Only PNG, JPG, JPEG allowed")
-        
-        # Definir ruta: static/img/{sku}.png (siempre png por simplicidad, pero podrías mantener extensión)
-        # Forzamos .png para uniformar
-        file_extension = ".png"
-        filename = f"{sku}{file_extension}"
-        file_path = f"static/img/{filename}"
-        
-        # Crear directorio si no existe
-        os.makedirs("static/img", exist_ok=True)
-        
-        # Guardar archivo de forma asíncrona
-        async with aiofiles.open(file_path, "wb") as out_file:
-            content = await image.read()
-            await out_file.write(content)
-        
-        # Guardar URL relativa para servir estáticamente
-        image_url = f"/static/img/{filename}"
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid image format. Only PNG, JPG, JPEG allowed",
+            )
 
-    # Crear producto
+        content = await image.read()
+        if content:  # evita guardar archivos de 0 bytes
+            file_extension = ".png"
+            filename = f"{sku}{file_extension}"
+            file_path = f"static/img/{filename}"
+
+            os.makedirs("static/img", exist_ok=True)
+            async with aiofiles.open(file_path, "wb") as out_file:
+                await out_file.write(content)
+
+            image_url = f"/static/img/{filename}"
+
+    # ── 7. Crear producto ───────────────────────────────────────────
     db_product = Product(
         name=name,
         description=description,
@@ -106,18 +151,18 @@ async def create_product(
         min_stock=min_stock,
         category_id=category_id,
         has_inventory=has_inventory,
-        image_url=image_url
+        image_url=image_url,
     )
     db.add(db_product)
     db.commit()
     db.refresh(db_product)
 
-    # Crear stock en almacén (siempre con cantidad 0)
+    # ── 8. Stock en almacén ─────────────────────────────────────────
     if has_inventory:
         warehouse_stock = WarehouseStock(
             product_id=db_product.id,
             quantity=0,
-            min_stock=10
+            min_stock=10,
         )
         db.add(warehouse_stock)
         db.commit()

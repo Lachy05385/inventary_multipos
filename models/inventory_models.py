@@ -43,7 +43,7 @@ class Product(Base):
     price = Column(Numeric, nullable=False)
     cost = Column(Numeric)                                # cambiar a Numeric(12,4) 
     image_url = Column(String, nullable=True)          # URL de la imagen
-    min_stock = Column(Numeric, default=0)             # ⭐ stock mínimo (alertas)
+    min_stock = Column(Integer, default=0)             # ⭐ stock mínimo (alertas)
     category_id = Column(Integer, ForeignKey("categories.id"), nullable=True)   # ⭐ nueva FK
     has_inventory = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, server_default=func.now())
