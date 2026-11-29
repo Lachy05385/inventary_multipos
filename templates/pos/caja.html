@@ -507,10 +507,25 @@
             margin: 0 auto 12px;
         }
 
-        @keyframes spin {
+         @keyframes spin {
             to { transform: rotate(360deg); }
+                }
+            table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 20px;
+            font-size: 12px;
         }
-
+        th, td {
+            border: 1px solid #ccc;
+            padding: 10px 8px;   /* más padding vertical */
+            text-align: left;
+            vertical-align: top;
+            word-break: break-word;   /* permite que los nombres largos se ajusten */
+        }
+        th {
+            background: #f0f0f0;
+        }
 
 
 
@@ -592,6 +607,14 @@
                             <button class="btn btn-primary btn-cobrar" id="btnCobrar" onclick="cobrar()" disabled>
                                 💰 Cobrar
                             </button>
+                            <div style="display: flex; gap: 8px; margin-top: 12px;">
+                                <button class="btn btn-secondary btn-sm" onclick="imprimirUltimoVale()" style="flex: 1;">
+                                    🧾 Último vale
+                                </button>
+                                <button class="btn btn-secondary btn-sm" onclick="imprimirReporteDia()" style="flex: 1;">
+                                    📊 Reporte del día
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -668,7 +691,7 @@
        // const BASE_URL = window.location.origin;
        //import { initLayout } from '/static/js/sidebar.js?v=2'; 
        
-       let posId = null;
+        let posId = null;
         let productos = [];
         let carrito = [];
 
@@ -707,38 +730,68 @@
         // ========== TRANSFERENCIAS PENDIENTES ==========
         async function cargarTransferenciasPendientes() {
             try {
-                const transfers = await apiFetch('/warehouse/transfers/pending');
+                const transfers = await apiFetch(`/warehouse/transfers/pos/${posId}?pending_only=false`);
+                // Filtrar las pendientes para mostrar alerta
+                const pendientes = transfers.filter(t => t.status === 'pending');
                 const section = document.getElementById('pendingTransfersSection');
                 const list = document.getElementById('pendingTransfersList');
                 const countSpan = document.getElementById('pendingCount');
 
-                if (!transfers || !transfers.length) {
+                if (!pendientes.length) {
                     section.style.display = 'none';
                     return;
                 }
 
-                countSpan.textContent = transfers.length;
+                countSpan.textContent = pendientes.length;
                 section.style.display = 'block';
 
-                list.innerHTML = transfers.map(t => `
+                list.innerHTML = pendientes.map(t => `
                     <div class="transfer-card" id="transfer-${t.id}">
                         <div class="info">
-                            <div class="folio">📄 ${escapeHtml(t.transfer_number)}</div>
+                            <div class="folio">📄 Transferencia #${t.id}</div>
                             <div class="meta">
-                                Enviado por ${escapeHtml(t.sent_by_name || '—')} el ${new Date(t.sent_at).toLocaleString('es-ES')}
+                                Enviado por ID ${t.transferred_by} el ${new Date(t.transfer_date).toLocaleString('es-ES')}
                             </div>
                             <div class="items">
-                                ${t.items.map(i => `${i.quantity}x ${escapeHtml(i.product?.name || 'Producto')}`).join(', ')}
+                                ${t.quantity}x ${escapeHtml(t.product.name)}
                             </div>
                         </div>
-                        <button class="btn btn-success btn-sm" onclick="recibirTransferencia(${t.id})">
-                            ✅ Recibir
-                        </button>
+                        <div class="actions">
+                            <button class="btn btn-success btn-sm" onclick="recibirTransferencia(${t.id})">✅ Recibir</button>
+                            <button class="btn btn-danger btn-sm" onclick="cancelarTransferencia(${t.id})">❌ Cancelar</button>
+                        </div>
                     </div>
                 `).join('');
             } catch (e) {
-                console.error('Error cargando transferencias pendientes:', e);
-                // No mostramos toast para no molestar si el endpoint no existe
+                console.warn('Error cargando transferencias:', e.message);
+            }
+        }
+
+        async function recibirTransferencia(transferId) {
+            if (!confirm('¿Confirmas que has recibido este producto?')) return;
+            try {
+                await apiFetch(`/warehouse/transfers/${transferId}/confirm`, {
+                    method: 'POST',
+                });
+                showToast('Transferencia confirmada', 'success');
+                await cargarTransferenciasPendientes();
+                await cargarStockPOS();
+            } catch (e) {
+                showToast(e.message, 'error');
+            }
+        }
+
+        async function cancelarTransferencia(transferId) {
+            if (!confirm('¿Cancelar esta transferencia? El producto volverá al almacén.')) return;
+            try {
+                await apiFetch(`/warehouse/transfers/${transferId}/cancel`, {
+                    method: 'POST',
+                });
+                showToast('Transferencia cancelada', 'success');
+                await cargarTransferenciasPendientes();
+                await cargarStockPOS();
+            } catch (e) {
+                showToast(e.message, 'error');
             }
         }
 
@@ -758,7 +811,7 @@
             if (!confirm('¿Confirmas que has recibido todos los productos de esta transferencia?')) return;
 
             try {
-                await apiFetch(`/warehouse/transfers/${transferId}/receive`, {
+                await apiFetch(`/warehouse/transfers/${transferId}/confirm`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({}),
@@ -956,6 +1009,134 @@
             }
         }
         //=========== RESUMEN DE VENTAS =====
+        // ========== IMPRIMIR ÚLTIMO VALE ==========
+        async function imprimirUltimoVale() {
+            try {
+                const ventas = await apiFetch(`/pos/${posId}/sales`);
+                if (!ventas || !ventas.length) {
+                    showToast('No hay ventas registradas hoy', 'warning');
+                    return;
+                }
+
+                // Ordenar por fecha descendente y tomar la más reciente
+                const ultima = ventas.sort((a, b) => new Date(b.sale_date) - new Date(a.sale_date))[0];
+
+                const ventana = window.open('', '_blank');
+                ventana.document.write(`
+                    <html>
+                    <head>
+                        <title>Vale de Venta #${ultima.id}</title>
+                        <style>
+                            body { font-family: 'Courier New', monospace; max-width: 300px; margin: 0 auto; padding: 10px; font-size: 12px; }
+                            h2 { text-align: center; margin: 5px 0; }
+                            hr { border: 1px dashed #000; margin: 8px 0; }
+                            .item { display: flex; justify-content: space-between; margin: 3px 0; }
+                            .total { font-weight: bold; font-size: 14px; margin-top: 8px; }
+                            .footer { text-align: center; margin-top: 15px; font-size: 10px; }
+                            .firma { margin-top: 40px; text-align: center; border-top: 1px solid #000; padding-top: 5px; }
+                        </style>
+                    </head>
+                    <body>
+                        <h2>🛒 MiPOS</h2>
+                        <p style="text-align:center;">Vale de Venta #${ultima.id}</p>
+                        <hr>
+                        <p>Fecha: ${new Date(ultima.sale_date).toLocaleString('es-ES')}</p>
+                        <p>Cajero: ${ultima.cashier_name || '—'}</p>
+                        <p>POS: ${ultima.pos_location_name || '—'}</p>
+                        <hr>
+                        ${ultima.items.map(i => `
+                            <div class="item">
+                                <span>${i.quantity}x ${i.product_name}</span>
+                                <span>$${Number(i.subtotal).toFixed(2)}</span>
+                            </div>
+                        `).join('')}
+                        <hr>
+                        <div class="item total"><span>TOTAL:</span><span>$${Number(ultima.total_amount).toFixed(2)}</span></div>
+                        <div class="item"><span>Efectivo:</span><span>$${Number(ultima.cash_amount).toFixed(2)}</span></div>
+                        <div class="item"><span>Transferencia:</span><span>$${Number(ultima.transfer_amount).toFixed(2)}</span></div>
+                        <div class="item"><span>Cambio:</span><span>$${Number(ultima.change_given).toFixed(2)}</span></div>
+                        <hr>
+                        <p class="footer">¡Gracias por su compra!</p>
+                        <p class="firma">Firma del cajero</p>
+                    </body>
+                    </html>
+                `);
+                ventana.document.close();
+                ventana.print();
+            } catch (e) {
+                showToast('Error al generar vale: ' + e.message, 'error');
+            }
+        }
+
+        // ========== IMPRIMIR REPORTE DEL DÍA ==========
+        async function imprimirReporteDia() {
+            try {
+                const ventas = await apiFetch(`/pos/${posId}/sales`);
+                const hoy = new Date().toISOString().split('T')[0];
+                const ventasHoy = ventas.filter(v => v.sale_date.startsWith(hoy));
+
+                if (!ventasHoy.length) {
+                    showToast('No hay ventas registradas hoy', 'warning');
+                    return;
+                }
+
+                const total = ventasHoy.reduce((sum, v) => sum + Number(v.total_amount), 0);
+                const efectivo = ventasHoy.reduce((sum, v) => sum + Number(v.cash_amount), 0);
+                const transferencia = ventasHoy.reduce((sum, v) => sum + Number(v.transfer_amount), 0);
+                const usuario = await apiFetch('/users/me');
+
+                const ventana = window.open('', '_blank');
+                ventana.document.write(`
+                    <html>
+                    <head>
+                        <title>Reporte del Día - ${new Date().toLocaleDateString()}</title>
+                        <style>
+                            body { font-family: Arial, sans-serif; max-width: 700px; margin: 0 auto; padding: 20px; }
+                            h1 { text-align: center; font-size: 20px; }
+                            .resumen { display: flex; justify-content: space-around; margin: 20px 0; }
+                            .resumen div { text-align: center; }
+                            .resumen .label { font-size: 12px; color: #666; }
+                            .resumen .value { font-size: 18px; font-weight: bold; }
+                            table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 12px; }
+                            th, td { border: 1px solid #ccc; padding: 6px; text-align: left; }
+                            th { background: #f0f0f0; }
+                            .firma { margin-top: 50px; text-align: center; border-top: 1px solid #000; width: 200px; margin-left: auto; margin-right: auto; padding-top: 5px; }
+                        </style>
+                    </head>
+                    <body>
+                        <h1>📊 Reporte de Ventas del Día</h1>
+                        <p style="text-align:center;">POS: ${ventasHoy[0].pos_location_name || '—'}</p>
+                        <p style="text-align:center;">Fecha: ${new Date().toLocaleDateString('es-ES')}</p>
+                        <p style="text-align:center;">Cajero: ${usuario.full_name}</p>
+                        <div class="resumen">
+                            <div><div class="label">Total vendido</div><div class="value">$${total.toFixed(2)}</div></div>
+                            <div><div class="label">Efectivo</div><div class="value">$${efectivo.toFixed(2)}</div></div>
+                            <div><div class="label">Transferencia</div><div class="value">$${transferencia.toFixed(2)}</div></div>
+                            <div><div class="label">Transacciones</div><div class="value">${ventasHoy.length}</div></div>
+                        </div>
+                        <table>
+                            <thead><tr><th>#</th><th>Hora</th><th>Productos</th><th>Total</th></tr></thead>
+                            <tbody>
+                                ${ventasHoy.map(v => `
+                                    <tr>
+                                        <td>#${v.id}</td>
+                                        <td>${new Date(v.sale_date).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}</td>
+                                        <td>${v.items.map(i => `${i.quantity}x ${i.product_name}`).join(', ')}</td>
+                                        <td>$${Number(v.total_amount).toFixed(2)}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                        <div class="firma">Firma del cajero</div>
+                    </body>
+                    </html>
+                `);
+                ventana.document.close();
+                ventana.print();
+            } catch (e) {
+                showToast('Error al generar reporte: ' + e.message, 'error');
+            }
+        }
         // ========== HISTORIAL DE VENTAS ==========
         async function cargarHistorialVentas() {
             const loading = document.getElementById('historialLoading');

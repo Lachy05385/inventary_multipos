@@ -28,11 +28,33 @@ class Category(Base):
 
 
 
-
-
-
-
 class Product(Base):
+    __tablename__ = "products"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    #tenant_id = Column(Integer, default=1, index=True)   # ← agregar
+    name = Column(String, nullable=False)
+    description = Column(String)
+    sku = Column(String, unique=True, nullable=False, index=True)
+    price = Column(Float, nullable=False)
+    cost = Column(Float)                                # cambiar a Numeric(12,4) 
+    image_url = Column(String, nullable=True)          # URL de la imagen
+    min_stock = Column(Integer, default=0)             # ⭐ stock mínimo (alertas)
+    category_id = Column(Integer, ForeignKey("categories.id"), nullable=True)   # ⭐ nueva FK
+    has_inventory = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+    
+    # COMENTAR relaciones por ahora
+    
+    transfers = relationship("TransferToPOS", back_populates="product")
+    category = relationship("Category", back_populates="products")
+    warehouse_stock = relationship("WarehouseStock", back_populates="product", uselist=False)
+    pos_stocks = relationship("POSStock", back_populates="product")
+    sale_items = relationship("SaleItem", back_populates="product")
+
+
+
+'''class Product(Base):
     __tablename__ = "products"
     
     id = Column(Integer, primary_key=True, index=True)
@@ -55,7 +77,7 @@ class Product(Base):
     warehouse_stock = relationship("WarehouseStock", back_populates="product", uselist=False)
     pos_stocks = relationship("POSStock", back_populates="product")
     sale_items = relationship("SaleItem", back_populates="product")
-
+'''
 
 
 class WarehouseStock(Base):

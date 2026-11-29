@@ -34,10 +34,10 @@ class ProductBase(BaseModel):
     name: str
     description: Optional[str] = None
     sku: str
-    price: Decimal
-    cost: Optional[Decimal] = None
+    price: float
+    cost: Optional[float] = None
     image_url: Optional[str] = None
-    min_stock: Decimal = 0
+    min_stock: int = 0
     category_id: Optional[int] = None   # ⭐ nuevo
     has_inventory: bool = True   # ⭐ NUEVO (por defecto True)
 

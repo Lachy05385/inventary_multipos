@@ -36,6 +36,10 @@
             align-items: flex-start;
             flex-wrap: wrap;
             gap: 16px;
+            transition: var(--transition);
+        }
+        .transfer-card:hover {
+            box-shadow: var(--shadow-md);
         }
         .transfer-card .info {
             flex: 1;
@@ -73,22 +77,26 @@
             gap: 8px;
             align-items: flex-end;
         }
-        .badge-pending {
-            background: #feebc8;
-            color: #7b341e;
+        .badge {
+            display: inline-block;
             padding: 4px 12px;
             border-radius: 20px;
             font-size: .75rem;
             font-weight: 700;
-            white-space: nowrap;
+            text-transform: uppercase;
+            letter-spacing: .5px;
+        }
+        .badge-pending {
+            background: #feebc8;
+            color: #7b341e;
         }
         .badge-received {
             background: #c6f6d5;
             color: #22543d;
-            padding: 4px 12px;
-            border-radius: 20px;
-            font-size: .75rem;
-            font-weight: 700;
+        }
+        .badge-cancelled {
+            background: #fed7d7;
+            color: #742a2a;
         }
         .empty-state {
             text-align: center;
@@ -144,7 +152,7 @@
 
                     <div id="emptyState" class="empty-state" style="display:none;">
                         <div class="icon">📭</div>
-                        <h3>No hay transferencias pendientes</h3>
+                        <h3>No hay transferencias</h3>
                         <p style="font-size:.9rem; margin-top:8px;">Cuando el almacén envíe productos a tu POS, aparecerán aquí.</p>
                     </div>
                 </div>
@@ -152,17 +160,24 @@
         </div>
     </div>
 
-    <script src="/static/js/sidebar.js?v=2"></script>
+    <script src="/static/js/sidebar.js"></script>
     <script>
+        let posId = null;
+
         (async () => {
             const user = await initLayout('🔄 Transferencias', 'Confirmar recepción de productos');
-            
             if (!user) return;
 
-            const rol = (user.role || '').toUpperCase();
+            const rol = (user.role || '').trim().toUpperCase();
             if (rol !== 'CASHIER' && rol !== 'ADMIN' && rol !== 'WAREHOUSE_MANAGER') {
                 showToast('No tienes permiso para ver esta página', 'error');
                 setTimeout(() => window.location.href = '/panel', 1500);
+                return;
+            }
+
+            posId = user.pos_location_id;
+            if (!posId) {
+                showToast('No tienes un POS asignado', 'error');
                 return;
             }
 
@@ -179,7 +194,7 @@
             empty.style.display = 'none';
 
             try {
-                const transfers = await apiFetch('/warehouse/transfers/pending');
+                const transfers = await apiFetch(`/warehouse/transfers/pos/${posId}?pending_only=false`);
                 loading.style.display = 'none';
 
                 if (!transfers || !transfers.length) {
@@ -187,29 +202,33 @@
                     return;
                 }
 
-                list.innerHTML = transfers.map(t => `
-                    <div class="transfer-card" id="transfer-${t.id}">
-                        <div class="info">
-                            <div class="folio">📄 ${escapeHtml(t.transfer_number)}</div>
-                            <div class="meta">
-                                Enviado por <strong>${escapeHtml(t.sent_by_name || '—')}</strong>
-                                el ${new Date(t.sent_at).toLocaleString('es-ES')}
+                list.innerHTML = transfers.map(t => {
+                    const badgeClass = t.status === 'pending' ? 'badge-pending' :
+                                      t.status === 'received' ? 'badge-received' : 'badge-cancelled';
+                    return `
+                        <div class="transfer-card" id="transfer-${t.id}">
+                            <div class="info">
+                                <div class="folio">📄 Transferencia #${t.id}</div>
+                                <div class="meta">
+                                    Enviado el ${new Date(t.transfer_date).toLocaleString('es-ES')}
+                                </div>
+                                <div class="items-list">
+                                    <strong>Producto:</strong> ${t.quantity} x ${escapeHtml(t.product?.name || 'Producto')}
+                                </div>
                             </div>
-                            <div class="items-list">
-                                <strong>Productos:</strong>
-                                <ul>
-                                    ${t.items.map(i => `<li>${i.quantity} x ${escapeHtml(i.product?.name || 'Producto')}</li>`).join('')}
-                                </ul>
+                            <div class="actions">
+                                <span class="badge ${badgeClass}">${t.status}</span>
+                                ${t.status === 'pending' ? `
+                                    <button class="btn btn-success" onclick="recibirTransferencia(${t.id})">✅ Recibir</button>
+                                    <button class="btn btn-danger" onclick="cancelarTransferencia(${t.id})">❌ Cancelar</button>
+                                ` : ''}
+                                ${t.status === 'received' ? `
+                                    <button class="btn btn-danger" onclick="cancelarRecibida(${t.id})">❌ Cancelar (revertir)</button>
+                                ` : ''}
                             </div>
                         </div>
-                        <div class="actions">
-                            <span class="badge-pending">Pendiente</span>
-                            <button class="btn btn-success" onclick="recibirTransferencia(${t.id})">
-                                ✅ Recibir
-                            </button>
-                        </div>
-                    </div>
-                `).join('');
+                    `;
+                }).join('');
             } catch (e) {
                 loading.style.display = 'none';
                 showToast('Error al cargar transferencias: ' + e.message, 'error');
@@ -218,15 +237,44 @@
         }
 
         async function recibirTransferencia(transferId) {
-            if (!confirm('¿Confirmas que has recibido todos los productos de esta transferencia?')) return;
-
+            if (!confirm('¿Confirmas que has recibido este producto?')) return;
             try {
                 await apiFetch(`/warehouse/transfers/${transferId}/receive`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({}),
                 });
-                showToast('✅ Transferencia recibida correctamente', 'success');
+                showToast('✅ Transferencia confirmada', 'success');
+                await cargarTransferencias();
+            } catch (e) {
+                showToast(e.message, 'error');
+            }
+        }
+
+        async function cancelarTransferencia(transferId) {
+            if (!confirm('¿Cancelar esta transferencia pendiente? El producto volverá al almacén.')) return;
+            try {
+                await apiFetch(`/warehouse/transfers/${transferId}/cancel`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),
+                });
+                showToast('Transferencia cancelada', 'success');
+                await cargarTransferencias();
+            } catch (e) {
+                showToast(e.message, 'error');
+            }
+        }
+
+        async function cancelarRecibida(transferId) {
+            if (!confirm('¿Cancelar esta transferencia recibida? El stock volverá al almacén y la transferencia quedará registrada como cancelada.')) return;
+            try {
+                await apiFetch(`/warehouse/transfers/${transferId}/cancel-received`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),
+                });
+                showToast('Transferencia cancelada y stock revertido', 'success');
                 await cargarTransferencias();
             } catch (e) {
                 showToast(e.message, 'error');

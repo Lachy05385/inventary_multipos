@@ -7,6 +7,43 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/css/pos.css">
 </head>
+<style>
+    table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: .85rem;
+    }
+
+    th {
+        background: var(--gray-100);
+        padding: 14px 12px;          /* más padding */
+        text-align: left;
+        font-weight: 700;
+        color: var(--gray-700);
+        text-transform: uppercase;
+        letter-spacing: .5px;
+        font-size: .75rem;
+        white-space: nowrap;
+    }
+
+    td {
+        padding: 12px 16px;          /* más padding, especialmente horizontal */
+        border-top: 1px solid var(--gray-100);
+        color: var(--gray-700);
+        vertical-align: middle;
+    }
+
+    /* Dar más espacio a la columna de productos */
+    td:nth-child(3) {
+        min-width: 200px;
+        max-width: 300px;
+        white-space: normal;
+        word-break: break-word;
+    }
+</style>
+
+
+
 <body>
     <div class="app-layout">
         <div id="sidebar-container"></div>
